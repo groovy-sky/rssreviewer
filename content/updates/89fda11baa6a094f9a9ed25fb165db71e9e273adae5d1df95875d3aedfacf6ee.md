@@ -5,6 +5,6 @@ status: other
 tags:
   - Security
   - rss/palo-alto-unit-42
-summary: Quantum readiness requires moving past single-algorithm encryption, enabling crypto-agility to address threat actors preparing for quantum attacks.
+summary: Quantum readiness requires moving past single-algorithm encryption to enable crypto-agility.
 source_url: https://unit42.paloaltonetworks.com/cryptographic-threat-horizon/
 ---
