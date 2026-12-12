@@ -277,14 +277,11 @@ URL therefore has the same filename on every run and can be merged without
 title-based naming conflicts.
 
 After the update documents are written, the generator reloads and validates
-those files before creating the weekly report. A second model pass uses all
-completed titles and summaries to write a neutral introduction. The aggregate
-introduction input is compacted as needed so every selected update remains
-represented within the configured source limit. The report groups updates in
-registry order and removes matching lifecycle prefixes from link titles. State
-and area labels are written only to
-reviewer-owned generated update content, never back to the rsscollector source
-archive. The ordered area definitions and their classifier descriptions are in
+those files before creating the weekly report. The report groups updates in
+registry order, renders lifecycle names as Markdown H1 headings, and removes
+matching lifecycle prefixes from link titles. State and area labels are written
+only to reviewer-owned generated update content, never back to the rsscollector
+source archive. The ordered area definitions and their classifier descriptions are in
 [`internal/classify/taxonomy.go`](internal/classify/taxonomy.go).
 
 Each non-empty feed job stores its state, confidence, and area classifications

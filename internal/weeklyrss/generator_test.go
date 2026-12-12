@@ -142,17 +142,9 @@ func TestPersistedUpdatesDriveWeeklyReport(t *testing.T) {
 		"2026-W47",
 		contentDirectory,
 		"rss/microsoft-azure-updates",
-		func(feedName, week string, updates []UpdateDocument) (string, error) {
-			events = append(events, "introduction:"+strings.Join([]string{
-				updates[0].SourceURL,
-				updates[1].SourceURL,
-				updates[2].SourceURL,
-				updates[3].SourceURL,
-			}, ","))
-			if feedName != "Microsoft Azure Updates" || week != "2026-W47" {
-				t.Fatalf("unexpected introduction arguments %q %q", feedName, week)
-			}
-			return "AI and infrastructure feature prominently in this week's updates.", nil
+		func(string, string, []UpdateDocument) (string, error) {
+			t.Fatal("introduction should not be requested")
+			return "", nil
 		},
 		io.Discard,
 	)
@@ -164,28 +156,23 @@ func TestPersistedUpdatesDriveWeeklyReport(t *testing.T) {
 		"summary:second",
 		"summary:third",
 		"summary:fourth",
-		"introduction:https://example.com/update?id=42,https://example.com/update?id=43,https://example.com/update?id=44,https://example.com/tutorial?id=45",
 	}
 	if fmt.Sprint(events) != fmt.Sprint(wantEvents) {
 		t.Fatalf("unexpected order %v", events)
 	}
-	const expected = `This week featured 4 updates from Microsoft Azure Updates.
-
-AI and infrastructure feature prominently in this week's updates.
-
-Generally Available:
+	const expected = `# Generally Available:
 
 * [A \[new\] capability](https://example.com/update?id=42). Summary for entry.
 
-Preview:
+# Preview:
 
 * [Another capability](https://example.com/update?id=43). Summary for second.
 
-Retirement:
+# Retirement:
 
 * [Legacy capability](https://example.com/update?id=44). Summary for third.
 
-Tutorial:
+# Tutorial:
 
 * [Tutorial: Deploy a resilient service](https://example.com/tutorial?id=45). Summary for fourth.
 `
@@ -281,7 +268,7 @@ func TestRenderReportUsesRegistrySectionOrder(t *testing.T) {
 	}
 	last := -1
 	for _, definition := range classify.StateDefinitions() {
-		position := strings.Index(report, "\n"+definition.Heading+":\n")
+		position := strings.Index(report, "# "+definition.Heading+":\n")
 		if position < 0 {
 			t.Fatalf("report is missing heading %q:\n%s", definition.Heading, report)
 		}
@@ -324,7 +311,8 @@ func TestRenderReportKeepsInMemoryPipeline(t *testing.T) {
 		[]Announcement{announcement},
 		func(Announcement) (string, error) { return "A concise summary.", nil },
 		func(string, string, []SummarizedAnnouncement) (string, error) {
-			return "A concise weekly introduction.", nil
+			t.Fatal("introduction should not be requested")
+			return "", nil
 		},
 		io.Discard,
 	)
@@ -332,8 +320,7 @@ func TestRenderReportKeepsInMemoryPipeline(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, expected := range []string{
-		"This week featured 1 update from Microsoft Azure Updates.",
-		"Generally Available:",
+		"# Generally Available:",
 		"[A capability](https://example.com/capability). A concise summary.",
 	} {
 		if !strings.Contains(report, expected) {

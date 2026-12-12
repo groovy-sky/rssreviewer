@@ -227,7 +227,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		week,
 		contentDirectory,
 		branch,
-		summarizer.IntroduceUpdates,
+		nil,
 		stderr,
 	)
 	if err != nil {

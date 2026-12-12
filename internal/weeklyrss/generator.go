@@ -521,7 +521,7 @@ func RenderReport(
 	feedID, week string,
 	announcements []Announcement,
 	summarize func(Announcement) (string, error),
-	introduce func(string, string, []SummarizedAnnouncement) (string, error),
+	_ func(string, string, []SummarizedAnnouncement) (string, error),
 	progress io.Writer,
 ) (string, error) {
 	feedName := friendlyFeedName(feedID)
@@ -535,10 +535,6 @@ func RenderReport(
 	if summarize == nil {
 		return "", errors.New("announcement summarizer is required")
 	}
-	if introduce == nil {
-		return "", errors.New("introduction generator is required")
-	}
-	updates := make([]SummarizedAnnouncement, 0, count)
 	documents := make([]UpdateDocument, 0, count)
 	for index, announcement := range announcements {
 		if !validAnnouncementState(announcement.State) {
@@ -578,10 +574,6 @@ func RenderReport(
 		if title == "" {
 			return "", fmt.Errorf("announcement %s has no display title", announcement.URL)
 		}
-		updates = append(updates, SummarizedAnnouncement{
-			Announcement: announcement,
-			Summary:      summary,
-		})
 		documents = append(documents, UpdateDocument{
 			Title:     title,
 			Status:    status,
@@ -589,21 +581,12 @@ func RenderReport(
 			SourceURL: announcement.URL,
 		})
 	}
-	_, _ = fmt.Fprintf(progress, "writing introduction from %d completed updates\n", count)
-	introduction, err := introduce(feedName, week, updates)
-	if err != nil {
-		return "", err
-	}
-	introduction = strings.Join(strings.Fields(introduction), " ")
-	if introduction == "" {
-		return "", fmt.Errorf("model returned an empty introduction")
-	}
-	return renderReportDocuments(feedID, week, documents, introduction)
+	return renderReportDocuments(feedID, week, documents, "")
 }
 
 func RenderReportFromUpdates(
 	feedID, week, contentDirectory, branch string,
-	introduce func(string, string, []UpdateDocument) (string, error),
+	_ func(string, string, []UpdateDocument) (string, error),
 	progress io.Writer,
 ) (string, error) {
 	updates, err := LoadUpdateDocuments(contentDirectory, week, branch)
@@ -614,44 +597,15 @@ func RenderReportFromUpdates(
 	if len(updates) == 0 {
 		return fmt.Sprintf("No updates were published for %s during ISO week %s.\n", feedName, week), nil
 	}
-	if progress == nil {
-		progress = io.Discard
-	}
-	if introduce == nil {
-		return "", errors.New("introduction generator is required")
-	}
-	_, _ = fmt.Fprintf(
-		progress,
-		"writing introduction from %d completed updates\n",
-		len(updates),
-	)
-	introduction, err := introduce(feedName, week, updates)
-	if err != nil {
-		return "", err
-	}
-	introduction = strings.Join(strings.Fields(introduction), " ")
-	if introduction == "" {
-		return "", fmt.Errorf("model returned an empty introduction")
-	}
-	return renderReportDocuments(feedID, week, updates, introduction)
+	return renderReportDocuments(feedID, week, updates, "")
 }
 
 func renderReportDocuments(
-	feedID, week string,
+	_, _ string,
 	updates []UpdateDocument,
-	introduction string,
+	_ string,
 ) (string, error) {
-	feedName := friendlyFeedName(feedID)
-	count := len(updates)
-	noun := "updates"
-	if count == 1 {
-		noun = "update"
-	}
-	lines := []string{
-		fmt.Sprintf("This week featured %d %s from %s.", count, noun, feedName),
-		"",
-		markdownText(introduction),
-	}
+	lines := make([]string, 0, len(updates)*2)
 	stateDefinitions := classify.StateDefinitions()
 	grouped := make(map[string][]UpdateDocument, len(stateDefinitions))
 	for _, update := range updates {
@@ -668,7 +622,10 @@ func renderReportDocuments(
 		if len(group) == 0 {
 			continue
 		}
-		lines = append(lines, "", definition.Heading+":", "")
+		if len(lines) > 0 {
+			lines = append(lines, "")
+		}
+		lines = append(lines, "# "+definition.Heading+":", "")
 		for _, update := range group {
 			announcementURL, err := markdownURL(update.SourceURL)
 			if err != nil {

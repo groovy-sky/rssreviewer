@@ -53,14 +53,10 @@ func TestRunPersistsUpdateFilesBeforeRenderingReport(t *testing.T) {
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		requests++
-		content := "A focused tutorial summary."
-		if requests == 2 {
-			content = "This week includes a practical deployment tutorial."
-		}
 		_, _ = fmt.Fprintf(
 			writer,
 			`{"choices":[{"message":{"content":%q}}]}`,
-			content,
+			"A focused tutorial summary.",
 		)
 	}))
 	defer server.Close()
@@ -81,8 +77,8 @@ func TestRunPersistsUpdateFilesBeforeRenderingReport(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("code = %d\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
 	}
-	if requests != 2 {
-		t.Fatalf("model requests = %d, want 2", requests)
+	if requests != 1 {
+		t.Fatalf("model requests = %d, want 1", requests)
 	}
 	documents, err := weeklyrss.LoadUpdateDocuments(contentDirectory, week, branch)
 	if err != nil {
@@ -168,8 +164,6 @@ func TestRunReviewsLowConfidenceStateBeforeSummary(t *testing.T) {
 			content = `{"state":"Other"}`
 		case 2:
 			summaryPrompt = payload.Messages[0].Content
-		default:
-			content = "A weekly introduction."
 		}
 		_, _ = fmt.Fprintf(
 			writer,
@@ -193,8 +187,8 @@ func TestRunReviewsLowConfidenceStateBeforeSummary(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("code = %d\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
 	}
-	if requests != 3 {
-		t.Fatalf("model requests = %d, want 3", requests)
+	if requests != 2 {
+		t.Fatalf("model requests = %d, want 2", requests)
 	}
 	if summaryPrompt != weeklyrss.DefaultSummaryPrompt {
 		t.Fatalf("summary prompt = %q", summaryPrompt)
