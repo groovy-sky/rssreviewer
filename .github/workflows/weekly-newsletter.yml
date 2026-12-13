@@ -1,0 +1,164 @@
+name: Weekly newsletter
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      week_number:
+        description: ISO week number (1-53; defaults to the current UTC week)
+        required: false
+        type: string
+      iso_year:
+        description: ISO year for the selected week (defaults to the current UTC year)
+        required: false
+        type: string
+      newsletter:
+        description: Newsletter ID (defaults to all configured newsletters)
+        required: false
+        type: string
+
+concurrency:
+  group: weekly-newsletter
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out reviewer
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Resolve ISO week
+        id: week
+        shell: bash
+        env:
+          WEEK_NUMBER: ${{ inputs.week_number }}
+          ISO_YEAR: ${{ inputs.iso_year }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "$WEEK_NUMBER" && -z "$ISO_YEAR" ]]; then
+            if [[ "$EVENT_NAME" == "schedule" ]]; then
+              weekday="$(date -u +%u)"
+              week="$(date -u -d "$weekday days ago" +%G-W%V)"
+            else
+              week="$(date -u +%G-W%V)"
+            fi
+          else
+            selected_year="${ISO_YEAR:-$(date -u +%G)}"
+            selected_week="${WEEK_NUMBER:-$(date -u +%V)}"
+            if [[ ! "$selected_year" =~ ^[0-9]{4}$ ]]; then
+              echo "iso_year must be a four-digit year" >&2
+              exit 1
+            fi
+            if [[ ! "$selected_week" =~ ^[0-9]{1,2}$ ]] ||
+              (( 10#$selected_week < 1 || 10#$selected_week > 53 )); then
+              echo "week_number must be a number from 1 to 53" >&2
+              exit 1
+            fi
+            max_week="$(date -u -d "${selected_year}-12-28" +%V)"
+            if (( 10#$selected_week > 10#$max_week )); then
+              echo "$selected_year only has $max_week ISO weeks" >&2
+              exit 1
+            fi
+            printf -v week '%s-W%02d' "$selected_year" "$((10#$selected_week))"
+          fi
+
+          echo "week=$week" >> "$GITHUB_OUTPUT"
+          echo "Generating ISO week $week."
+
+      - name: Generate and publish newsletters
+        shell: bash
+        env:
+          WEEK: ${{ steps.week.outputs.week }}
+          NEWSLETTER_INPUT: ${{ inputs.newsletter }}
+        run: |
+          set -euo pipefail
+
+          temporary="$(mktemp -d)"
+          worktrees=()
+          cleanup() {
+            for worktree in "${worktrees[@]}"; do
+              git worktree remove --force "$worktree" >/dev/null 2>&1 || true
+            done
+            rm -rf "$temporary"
+          }
+          trap cleanup EXIT
+
+          git config user.name "github-actions[bot]"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch --quiet origin \
+            '+refs/heads/rss/*:refs/remotes/origin/rss/*'
+
+          mapfile -t refs < <(
+            git for-each-ref \
+              --format='%(refname)' \
+              refs/remotes/origin/rss
+          )
+          if [[ "${#refs[@]}" -eq 0 ]]; then
+            echo "No rss/* branches found." >&2
+            exit 1
+          fi
+
+          generator="$temporary/generate-newsletter"
+          go build -trimpath -o "$generator" ./cmd/generate-newsletter
+
+          sources=()
+          for ref in "${refs[@]}"; do
+            branch="${ref#refs/remotes/origin/}"
+            safe_branch="${branch//\//-}"
+            worktree="$temporary/$safe_branch"
+            git worktree add --quiet --detach "$worktree" "$ref"
+            worktrees+=("$worktree")
+            sources+=(--source "$branch=$worktree")
+          done
+
+          publish_worktree="$temporary/newsletters"
+          if git ls-remote --exit-code --heads \
+            origin newsletters >/dev/null 2>&1; then
+            git fetch --quiet \
+              origin newsletters:refs/remotes/origin/newsletters
+            git worktree add --quiet -B newsletters \
+              "$publish_worktree" refs/remotes/origin/newsletters
+          else
+            git worktree add --quiet --detach "$publish_worktree" main
+            git -C "$publish_worktree" switch --quiet --orphan newsletters
+          fi
+          worktrees+=("$publish_worktree")
+
+          arguments=(
+            --config configs/newsletters.json
+            --week "$WEEK"
+            --output-dir "$publish_worktree"
+            "${sources[@]}"
+          )
+          if [[ -n "$NEWSLETTER_INPUT" ]]; then
+            arguments+=(--newsletter "$NEWSLETTER_INPUT")
+          fi
+          "$generator" "${arguments[@]}"
+
+          git -C "$publish_worktree" add --all
+          if git -C "$publish_worktree" diff --cached --quiet; then
+            echo "No newsletter changes for $WEEK."
+            exit 0
+          fi
+          git -C "$publish_worktree" commit --quiet \
+            -m "Add $WEEK newsletters" \
+            -m "Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>"
+          git -C "$publish_worktree" push \
+            origin newsletters:refs/heads/newsletters

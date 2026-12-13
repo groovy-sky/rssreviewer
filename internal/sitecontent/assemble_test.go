@@ -18,16 +18,26 @@ func TestAssembleMergesDuplicateURLsAndUsesDeterministicWinner(t *testing.T) {
 	root := t.TempDir()
 	siteRoot := filepath.Join(root, "site")
 	shared := weeklyrss.UpdateDocument{
-		Title:     "Regional deployment",
-		Date:      "2026-11-18T12:00:00Z",
-		Status:    "ga",
-		Tags:      []string{classify.AreaNetworking, "rss/zeta-feed"},
+		Title:  "Regional deployment",
+		Date:   "2026-11-18T12:00:00Z",
+		Status: "ga",
+		Tags: []string{
+			classify.AreaNetworking,
+			"rss/zeta-feed",
+			"regional-deployment",
+		},
 		Summary:   "Summary from zeta.",
+		Comment:   "Zeta commentary.",
 		SourceURL: "https://example.com/updates/regional",
 	}
 	alpha := shared
-	alpha.Tags = []string{classify.AreaNetworking, "rss/alpha-feed"}
+	alpha.Tags = []string{
+		classify.AreaNetworking,
+		"rss/alpha-feed",
+		"latency",
+	}
 	alpha.Summary = "Summary from alpha."
+	alpha.Comment = "Alpha commentary."
 	writeSourceUpdate(t, filepath.Join(root, "zeta"), shared)
 	writeSourceUpdate(t, filepath.Join(root, "alpha"), alpha)
 
@@ -54,6 +64,9 @@ func TestAssembleMergesDuplicateURLsAndUsesDeterministicWinner(t *testing.T) {
 	document := readGeneratedUpdate(t, siteRoot, shared.SourceURL)
 	if document.Summary != alpha.Summary {
 		t.Fatalf("summary = %q, want %q", document.Summary, alpha.Summary)
+	}
+	if document.Comment != alpha.Comment {
+		t.Fatalf("comment = %q, want %q", document.Comment, alpha.Comment)
 	}
 	wantTags := []string{classify.AreaNetworking, "alpha-feed", "zeta-feed"}
 	if !reflect.DeepEqual(document.Tags, wantTags) {

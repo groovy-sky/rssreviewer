@@ -216,7 +216,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		week,
 		branch,
 		announcements,
-		summarizer.Summarize,
+		summarizer.Annotate,
 		stderr,
 	); err != nil {
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)

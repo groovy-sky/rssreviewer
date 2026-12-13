@@ -234,8 +234,8 @@ the model concurrently. A feed with no updates skips GHCR login, model
 downloads, Laya, and Nemotron; it only creates the empty-week report and
 synchronizes any stale update files.
 
-Each selected announcement is summarized independently by the published
-Nemotron model using only its announcement content. Before summarization, the
+Each selected announcement is annotated independently by the published
+Nemotron model using only its announcement content. Before annotation, the
 Go `generate-weekly-rss` command runs the repository's Laya CLI over every
 selected announcement to determine state and area. The state call retains
 Laya's winning probability and the area call returns its raw label. The
@@ -248,8 +248,10 @@ summary prompt. State names, front-matter slugs, display headings, prompt
 routing, state descriptions, and section order come from the ordered registry
 in
 [`internal/classify/taxonomy.go`](internal/classify/taxonomy.go).
-Summary requests still receive the per-announcement content without
-truncation; only the state-review input is bounded.
+The annotation request still receives the per-announcement content without
+truncation; only the state-review input is bounded. Nemotron returns one strict
+JSON object containing the summary, an optional short comment, and up to five
+lowercase kebab-case topic tags. Malformed annotation responses are retried.
 
 The normalized source URL is the update identity. Repeated URLs are
 deduplicated before model calls, and each unique update is stored as
@@ -264,13 +266,17 @@ status: ga
 tags:
   - Networking
   - rss/microsoft-azure-updates
+  - regional-deployment
 summary: Deploy closer to customers to reduce latency.
+comment: The announcement emphasizes regional placement.
 source_url: https://example.com/regional-deployment
 ---
 ```
 
 The `status` slug is defined by the state registry. The first tag is the
-classified area and the second is the source branch. The filename is
+classified area and the second is the source branch; additional tags are
+model-generated topics and are normalized and deduplicated. The comment remains
+optional for compatibility with existing update documents. The filename is
 the full lowercase SHA-256 of the normalized `source_url`; fragments are not
 part of the identity, while the path and query string are preserved. The same
 URL therefore has the same filename on every run and can be merged without
@@ -336,6 +342,34 @@ go run ./cmd/generate-weekly-rss \
 
 go run ./cmd/test-model
 ```
+
+## Weekly newsletters
+
+`configs/newsletters.json` defines deterministic newsletters and their
+selected `rss/*` branches. A source value of `"*"` selects every available
+branch. The model-free `generate-newsletter` command reads `UpdateDocument`
+files for an ISO week, deduplicates them by normalized source URL, merges
+deduplicated tags, and uses the alphabetically first source branch for the
+canonical title, status, summary, and comment. Items are grouped by classified
+area and sorted by date and title.
+
+Run it locally after checking out each selected branch:
+
+```bash
+go run ./cmd/generate-newsletter \
+  --config ./configs/newsletters.json \
+  --week 2026-W47 \
+  --output-dir ./tmp/newsletters \
+  --source rss/alpha=/path/to/alpha \
+  --source rss/zeta=/path/to/zeta
+```
+
+The `Weekly newsletter` workflow runs Mondays at 06:00 UTC, after the three
+weekly RSS summary batches, and can also be dispatched manually with
+`week_number`, `iso_year`, and optional `newsletter` inputs. It checks out all
+`rss/*` branches in temporary worktrees and writes
+`<newsletter-id>/<YYYY-Www>.md` to the orphan `newsletters` branch. The workflow
+pushes only when the generated output changes.
 
 ## Monthly RSS review
 

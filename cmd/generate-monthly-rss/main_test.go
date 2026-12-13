@@ -66,7 +66,9 @@ func TestRunCountAndClassificationCacheFlow(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"choices": []map[string]any{
-				{"message": map[string]any{"content": "Legacy API retires on 2027-06-30."}},
+				{"message": map[string]any{
+					"content": `{"summary":"Legacy API retires on 2027-06-30.","comment":"","tags":[]}`,
+				}},
 			},
 		})
 	}))

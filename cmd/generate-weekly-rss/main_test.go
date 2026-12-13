@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -53,7 +54,7 @@ func TestRunPersistsUpdateFilesBeforeRenderingReport(t *testing.T) {
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		requests++
-		content := "A focused tutorial summary."
+		content := `{"summary":"A focused tutorial summary.","comment":"The tutorial emphasizes validation.","tags":["resilient-services"]}`
 		if requests == 2 {
 			content = "This week includes a practical deployment tutorial."
 		}
@@ -90,7 +91,9 @@ func TestRunPersistsUpdateFilesBeforeRenderingReport(t *testing.T) {
 	}
 	if len(documents) != 1 ||
 		documents[0].Status != "tutorial" ||
-		documents[0].Summary != "A focused tutorial summary." {
+		documents[0].Summary != "A focused tutorial summary." ||
+		documents[0].Comment != "The tutorial emphasizes validation." ||
+		!reflect.DeepEqual(documents[0].Tags[2:], []string{"resilient-services"}) {
 		t.Fatalf("documents = %+v", documents)
 	}
 	report, err := os.ReadFile(output)
@@ -162,7 +165,7 @@ func TestRunReviewsLowConfidenceStateBeforeSummary(t *testing.T) {
 		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
 			t.Error(err)
 		}
-		content := "A concise summary."
+		content := `{"summary":"A concise summary.","comment":"","tags":[]}`
 		switch requests {
 		case 1:
 			content = `{"state":"Other"}`
@@ -196,7 +199,8 @@ func TestRunReviewsLowConfidenceStateBeforeSummary(t *testing.T) {
 	if requests != 3 {
 		t.Fatalf("model requests = %d, want 3", requests)
 	}
-	if summaryPrompt != weeklyrss.DefaultSummaryPrompt {
+	if summaryPrompt !=
+		weeklyrss.DefaultSummaryPrompt+"\n\n"+weeklyrss.AnnotationInstructions {
 		t.Fatalf("summary prompt = %q", summaryPrompt)
 	}
 	documents, err := weeklyrss.LoadUpdateDocuments(

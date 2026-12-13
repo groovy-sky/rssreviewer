@@ -1,0 +1,9 @@
+{
+  "newsletters": [
+    {
+      "id": "azure-weekly",
+      "title": "Azure Weekly Digest",
+      "sources": ["*"]
+    }
+  ]
+}

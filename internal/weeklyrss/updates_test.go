@@ -61,7 +61,13 @@ func TestPersistUpdateDocumentsWritesHugoFrontMatter(t *testing.T) {
 		"2026-W47",
 		"rss/microsoft-azure-updates",
 		[]Announcement{announcement},
-		func(Announcement) (string, error) { return summary, nil },
+		func(Announcement) (UpdateAnnotation, error) {
+			return UpdateAnnotation{
+				Summary: summary,
+				Comment: "Validate the configuration before adopting it.",
+				Tags:    []string{"Resilient Services", "validation", "validation"},
+			}, nil
+		},
 		nil,
 	); err != nil {
 		t.Fatal(err)
@@ -85,6 +91,9 @@ func TestPersistUpdateDocumentsWritesHugoFrontMatter(t *testing.T) {
 		"- Application Platforms",
 		"- rss/microsoft-azure-updates",
 		"summary:",
+		"comment:",
+		"- resilient-services",
+		"- validation",
 		"source_url: https://example.com/tutorial?id=42",
 	} {
 		if !strings.Contains(text, expected) {
@@ -108,9 +117,10 @@ func TestPersistUpdateDocumentsWritesHugoFrontMatter(t *testing.T) {
 		document.Date != "2026-11-18T12:34:56Z" ||
 		document.Status != "tutorial" ||
 		document.Summary != summary ||
+		document.Comment != "Validate the configuration before adopting it." ||
 		document.SourceURL != "https://example.com/tutorial?id=42" ||
 		strings.Join(document.Tags, "|") !=
-			"Application Platforms|rss/microsoft-azure-updates" {
+			"Application Platforms|rss/microsoft-azure-updates|resilient-services|validation" {
 		t.Fatalf("document = %+v", document)
 	}
 }
@@ -134,9 +144,9 @@ func TestPersistUpdateDocumentsDeduplicatesByNormalizedURL(t *testing.T) {
 		"2026-W47",
 		"rss/feed",
 		announcements,
-		func(announcement Announcement) (string, error) {
+		func(announcement Announcement) (UpdateAnnotation, error) {
 			summarized++
-			return announcement.Title + " summary.", nil
+			return UpdateAnnotation{Summary: announcement.Title + " summary."}, nil
 		},
 		nil,
 	); err != nil {
@@ -186,8 +196,8 @@ func TestPersistUpdateDocumentsSynchronizesOnlySelectedWeek(t *testing.T) {
 			week,
 			branch,
 			announcements,
-			func(announcement Announcement) (string, error) {
-				return announcement.EntryKey + " summary.", nil
+			func(announcement Announcement) (UpdateAnnotation, error) {
+				return UpdateAnnotation{Summary: announcement.EntryKey + " summary."}, nil
 			},
 			nil,
 		); err != nil {
@@ -250,9 +260,9 @@ func TestPersistUpdateDocumentsRejectsWrongWeek(t *testing.T) {
 		"2026-W47",
 		"rss/feed",
 		[]Announcement{announcement},
-		func(Announcement) (string, error) {
+		func(Announcement) (UpdateAnnotation, error) {
 			t.Fatal("announcement should be rejected before summarization")
-			return "", nil
+			return UpdateAnnotation{}, nil
 		},
 		nil,
 	)
@@ -290,6 +300,76 @@ unexpected: rejected
 	}
 	_, err = LoadUpdateDocuments(contentDirectory, "2026-W47", branch)
 	if err == nil || !strings.Contains(err.Error(), "field unexpected") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestLoadUpdateDocumentsAcceptsLegacyTwoTagDocumentWithoutComment(t *testing.T) {
+	contentDirectory := t.TempDir()
+	branch := "rss/feed"
+	sourceURL := "https://example.com/legacy"
+	filename, err := UpdateFilename(sourceURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(contentDirectory, updateDirectoryName)
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data := `---
+title: Legacy update
+date: "2026-11-18T12:00:00Z"
+status: other
+tags:
+  - Other
+  - rss/feed
+summary: Legacy summary.
+source_url: https://example.com/legacy
+---
+`
+	if err := os.WriteFile(filepath.Join(root, filename), []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	documents, err := LoadUpdateDocuments(contentDirectory, "2026-W47", branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(documents) != 1 ||
+		documents[0].Comment != "" ||
+		len(documents[0].Tags) != 2 {
+		t.Fatalf("legacy document = %+v", documents)
+	}
+}
+
+func TestLoadUpdateDocumentsRejectsInvalidTopicTags(t *testing.T) {
+	contentDirectory := t.TempDir()
+	branch := "rss/feed"
+	sourceURL := "https://example.com/topic"
+	filename, err := UpdateFilename(sourceURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(contentDirectory, updateDirectoryName)
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data := `---
+title: Topic update
+date: "2026-11-18T12:00:00Z"
+status: other
+tags:
+  - Other
+  - rss/feed
+  - Uppercase
+summary: Topic summary.
+source_url: https://example.com/topic
+---
+`
+	if err := os.WriteFile(filepath.Join(root, filename), []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err = LoadUpdateDocuments(contentDirectory, "2026-W47", branch)
+	if err == nil || !strings.Contains(err.Error(), "lowercase kebab-case") {
 		t.Fatalf("error = %v", err)
 	}
 }

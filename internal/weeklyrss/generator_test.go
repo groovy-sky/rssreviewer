@@ -129,9 +129,11 @@ func TestPersistedUpdatesDriveWeeklyReport(t *testing.T) {
 		"2026-W47",
 		"rss/microsoft-azure-updates",
 		announcements,
-		func(value Announcement) (string, error) {
+		func(value Announcement) (UpdateAnnotation, error) {
 			events = append(events, "summary:"+value.EntryKey)
-			return "Summary for " + value.EntryKey + ".", nil
+			return UpdateAnnotation{
+				Summary: "Summary for " + value.EntryKey + ".",
+			}, nil
 		},
 		io.Discard,
 	); err != nil {
@@ -745,7 +747,9 @@ func TestSummarizerSendsOnlyUntruncatedAnnouncement(t *testing.T) {
 		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
 			t.Error(err)
 		}
-		_, _ = writer.Write([]byte(`{"choices":[{"message":{"content":"A concise summary."}}]}`))
+		_, _ = writer.Write([]byte(
+			`{"choices":[{"message":{"content":"{\"summary\":\"A concise summary.\",\"comment\":\"A useful observation.\",\"tags\":[\"azure-update\"]}"}}]}`,
+		))
 	}))
 	defer server.Close()
 
@@ -768,7 +772,8 @@ func TestSummarizerSendsOnlyUntruncatedAnnouncement(t *testing.T) {
 	if summary != "A concise summary." {
 		t.Fatalf("unexpected summary %q", summary)
 	}
-	if payload.Messages[0].Content != DefaultSummaryPrompt {
+	if payload.Messages[0].Content !=
+		DefaultSummaryPrompt+"\n\n"+AnnotationInstructions {
 		t.Fatalf("unexpected system prompt %q", payload.Messages[0].Content)
 	}
 	source := strings.Split(strings.Split(payload.Messages[1].Content, "<source>")[1], "</source>")[0]
@@ -804,6 +809,47 @@ func TestSummaryPromptForState(t *testing.T) {
 	}
 }
 
+func TestSummarizerRetriesMalformedAnnotationJSON(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		requests++
+		content := `not JSON`
+		if requests == 2 {
+			content = `{"summary":"Normalized summary.","comment":" Short comment. ","tags":["Azure AI","azure-ai","network","security","cloud","ignored"]}`
+		}
+		_, _ = fmt.Fprintf(
+			writer,
+			`{"choices":[{"message":{"content":%q}}]}`,
+			content,
+		)
+	}))
+	defer server.Close()
+
+	summarizer, err := NewLLMSummarizer(SummarizerOptions{
+		BaseURL: server.URL, Model: "nemotron-3-nano-4b",
+		Timeout: time.Second, HTTPClient: server.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	summarizer.sleep = func(time.Duration) {}
+	annotation, err := summarizer.Annotate(Announcement{
+		State:      classify.StateOther,
+		SourceText: "Supported source.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if requests != 2 {
+		t.Fatalf("requests = %d, want 2", requests)
+	}
+	if annotation.Summary != "Normalized summary." ||
+		annotation.Comment != "Short comment." ||
+		fmt.Sprint(annotation.Tags) != "[azure-ai network security cloud ignored]" {
+		t.Fatalf("annotation = %+v", annotation)
+	}
+}
+
 func TestSummarizerUsesStateSpecificPrompt(t *testing.T) {
 	var prompts []string
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -814,7 +860,9 @@ func TestSummarizerUsesStateSpecificPrompt(t *testing.T) {
 			t.Error(err)
 		}
 		prompts = append(prompts, payload.Messages[0].Content)
-		_, _ = writer.Write([]byte(`{"choices":[{"message":{"content":"A concise summary."}}]}`))
+		_, _ = writer.Write([]byte(
+			`{"choices":[{"message":{"content":"{\"summary\":\"A concise summary.\",\"comment\":\"\",\"tags\":[]}"}}]}`,
+		))
 	}))
 	defer server.Close()
 
@@ -841,7 +889,10 @@ func TestSummarizerUsesStateSpecificPrompt(t *testing.T) {
 	}
 	expected := make([]string, 0, len(definitions))
 	for _, definition := range definitions {
-		expected = append(expected, promptsByKind[definition.SummaryPrompt])
+		expected = append(
+			expected,
+			promptsByKind[definition.SummaryPrompt]+"\n\n"+AnnotationInstructions,
+		)
 	}
 	if fmt.Sprint(prompts) != fmt.Sprint(expected) {
 		t.Fatalf("unexpected prompts by state: %v", prompts)

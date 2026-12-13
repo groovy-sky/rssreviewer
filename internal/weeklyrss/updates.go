@@ -29,9 +29,16 @@ type UpdateDocument struct {
 	Status    string   `yaml:"status"`
 	Tags      []string `yaml:"tags"`
 	Summary   string   `yaml:"summary"`
+	Comment   string   `yaml:"comment,omitempty"`
 	SourceURL string   `yaml:"source_url"`
 
 	filename string
+}
+
+type UpdateAnnotation struct {
+	Summary string   `json:"summary"`
+	Comment string   `json:"comment"`
+	Tags    []string `json:"tags"`
 }
 
 func NormalizeSourceURL(value string) (string, error) {
@@ -91,7 +98,7 @@ func DeduplicateAnnouncements(announcements []Announcement) ([]Announcement, err
 func PersistUpdateDocuments(
 	contentDirectory, week, branch string,
 	announcements []Announcement,
-	summarize func(Announcement) (string, error),
+	annotate func(Announcement) (UpdateAnnotation, error),
 	progress io.Writer,
 ) error {
 	targetYear, targetWeek, err := ParseWeek(week)
@@ -110,8 +117,8 @@ func PersistUpdateDocuments(
 	if err != nil {
 		return err
 	}
-	if len(unique) > 0 && summarize == nil {
-		return errors.New("announcement summarizer is required")
+	if len(unique) > 0 && annotate == nil {
+		return errors.New("announcement annotator is required")
 	}
 	if progress == nil {
 		progress = io.Discard
@@ -142,11 +149,11 @@ func PersistUpdateDocuments(
 			len(unique),
 			announcement.Title,
 		)
-		summary, err := summarize(announcement)
+		annotation, err := annotate(announcement)
 		if err != nil {
 			return err
 		}
-		document, err := newUpdateDocument(announcement, summary, branch)
+		document, err := newUpdateDocument(announcement, annotation, branch)
 		if err != nil {
 			return err
 		}
@@ -206,7 +213,11 @@ func LoadAllUpdateDocuments(contentDirectory, branch string) ([]UpdateDocument, 
 	return documents, nil
 }
 
-func newUpdateDocument(announcement Announcement, summary, branch string) (UpdateDocument, error) {
+func newUpdateDocument(
+	announcement Announcement,
+	annotation UpdateAnnotation,
+	branch string,
+) (UpdateDocument, error) {
 	normalized, err := NormalizeSourceURL(announcement.URL)
 	if err != nil {
 		return UpdateDocument{}, err
@@ -220,13 +231,17 @@ func newUpdateDocument(announcement Announcement, summary, branch string) (Updat
 		return UpdateDocument{}, err
 	}
 	title := strings.Join(strings.Fields(cleanAnnouncementTitle(announcement.Title)), " ")
-	summary = strings.Join(strings.Fields(summary), " ")
+	summary := strings.Join(strings.Fields(annotation.Summary), " ")
 	if title == "" {
 		return UpdateDocument{}, fmt.Errorf("announcement %s has no display title", normalized)
 	}
 	if summary == "" {
 		return UpdateDocument{}, fmt.Errorf("model returned an empty summary for %s", normalized)
 	}
+	topicTags := NormalizeTopicTags(annotation.Tags)
+	tags := make([]string, 0, 2+len(topicTags))
+	tags = append(tags, announcement.Area, branch)
+	tags = append(tags, topicTags...)
 	filename, err := UpdateFilename(normalized)
 	if err != nil {
 		return UpdateDocument{}, err
@@ -235,8 +250,9 @@ func newUpdateDocument(announcement Announcement, summary, branch string) (Updat
 		Title:     title,
 		Date:      published.Format(time.RFC3339),
 		Status:    status,
-		Tags:      []string{announcement.Area, branch},
+		Tags:      tags,
 		Summary:   summary,
+		Comment:   strings.Join(strings.Fields(annotation.Comment), " "),
 		SourceURL: normalized,
 		filename:  filename,
 	}
@@ -447,14 +463,27 @@ func validateUpdateDocument(document UpdateDocument, branch, filename string) er
 	if _, ok := classify.StateDefinitionForSlug(document.Status); !ok {
 		return fmt.Errorf("status %q is unsupported", document.Status)
 	}
-	if len(document.Tags) != 2 {
-		return fmt.Errorf("tags must contain exactly an area and branch")
+	if len(document.Tags) < 2 {
+		return fmt.Errorf("tags must contain an area and branch")
+	}
+	if len(document.Tags) > 7 {
+		return fmt.Errorf("tags must contain at most five topic tags")
 	}
 	if !validAnnouncementArea(document.Tags[0]) {
 		return fmt.Errorf("area tag %q is unsupported", document.Tags[0])
 	}
 	if document.Tags[1] != branch {
 		return fmt.Errorf("branch tag %q does not match %q", document.Tags[1], branch)
+	}
+	seen := make(map[string]struct{}, len(document.Tags)-2)
+	for _, tag := range document.Tags[2:] {
+		if !validTopicTag.MatchString(tag) {
+			return fmt.Errorf("topic tag %q must use lowercase kebab-case", tag)
+		}
+		if _, duplicate := seen[tag]; duplicate {
+			return fmt.Errorf("topic tag %q is duplicated", tag)
+		}
+		seen[tag] = struct{}{}
 	}
 	normalized, err := NormalizeSourceURL(document.SourceURL)
 	if err != nil {
@@ -471,6 +500,34 @@ func validateUpdateDocument(document UpdateDocument, branch, filename string) er
 		return fmt.Errorf("filename %q does not match source URL hash %q", filename, expected)
 	}
 	return nil
+}
+
+var validTopicTag = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
+
+func NormalizeTopicTags(values []string) []string {
+	const maximumTopicTags = 5
+	normalized := make([]string, 0, len(values))
+	seen := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		value = strings.ToLower(strings.TrimSpace(value))
+		parts := strings.FieldsFunc(value, func(r rune) bool {
+			return !(r >= 'a' && r <= 'z') &&
+				!(r >= '0' && r <= '9')
+		})
+		tag := strings.Join(parts, "-")
+		if tag == "" {
+			continue
+		}
+		if _, duplicate := seen[tag]; duplicate {
+			continue
+		}
+		seen[tag] = struct{}{}
+		normalized = append(normalized, tag)
+		if len(normalized) == maximumTopicTags {
+			break
+		}
+	}
+	return normalized
 }
 
 func (document UpdateDocument) publishedAt() (time.Time, error) {
