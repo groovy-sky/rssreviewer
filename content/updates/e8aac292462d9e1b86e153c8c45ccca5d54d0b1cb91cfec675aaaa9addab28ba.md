@@ -5,12 +5,12 @@ status: other
 tags:
   - Compute
   - rss/microsoft-tech-community
-  - process-monitor
   - sysmon
   - rust
-  - bug-fixes
-  - utility-updates
-summary: Process Monitor v4.2 adds command-line support and agent skills; Sysmon v15.3 is implemented in Rust.
-comment: Multiple minor bug-fix updates across various Windows utilities.
+  - commandline
+  - agent
+  - bugfix
+summary: Sysmon v15.3 is now implemented in Rust, adding a command-line version and agent skill support.
+comment: Multiple minor bug fixes across many tools; no major new capabilities.
 source_url: https://techcommunity.microsoft.com/t5/sysinternals-blog/process-monitor-v4-2-sysmon-v15-3-process-explorer-process/ba-p/4580802
 ---
