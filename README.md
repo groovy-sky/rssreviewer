@@ -317,6 +317,23 @@ The workflow can also be started manually with an optional `week_number` from
 1 to 53 and `iso_year`; omitted values default to the current UTC ISO week and
 year for manual runs.
 
+## Filtered multi-source weekly news
+
+The manual `Generate filtered weekly news` workflow accepts a `news_filter`
+glob and an ISO `week_number` in the current UTC ISO year. `*` selects every
+`rss/*` archive source, while patterns such as `*azure*` match either the
+complete branch name or the feed identifier after `rss/`.
+
+The workflow counts and classifies the selected collector branches, summarizes
+their announcements with the normal Laya and Nemotron pipeline, and merges the
+result into one model-free newsletter digest. Duplicate source URLs are
+collapsed and tags from matching feeds are merged. It writes the digest to
+`news/<YYYY-Www>/<filter-sha256-prefix>.md` and a source/commit manifest to
+`manifests/<YYYY-Www>/<filter-sha256-prefix>.json` on the orphan
+`generated-news` branch. The stable filter key makes reruns idempotent while
+allowing different selections for the same week to coexist. A pattern that does
+not match a source branch fails the run instead of publishing an empty digest.
+
 Both automation utilities are native Go commands and can be run locally. For a
 complete two-phase weekly run:
 

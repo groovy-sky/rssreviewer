@@ -1,0 +1,397 @@
+name: Generate filtered weekly news
+
+on:
+  workflow_dispatch:
+    inputs:
+      news_filter:
+        description: RSS source glob (* selects all; *azure* selects matching sources)
+        required: true
+        default: "*"
+        type: string
+      week_number:
+        description: ISO week number (1-53, in the current UTC ISO year)
+        required: true
+        type: string
+
+concurrency:
+  group: filtered-weekly-news
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  packages: read
+
+env:
+  LAYA_IMAGE: ghcr.io/${{ github.repository_owner }}/reviewer-laya:latest
+
+jobs:
+  generate:
+    name: Generate filtered weekly news
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Check out reviewer
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build generators
+        shell: bash
+        run: |
+          set -euo pipefail
+          go build -trimpath \
+            -o "$RUNNER_TEMP/generate-weekly-rss" \
+            ./cmd/generate-weekly-rss
+          go build -trimpath \
+            -o "$RUNNER_TEMP/generate-newsletter" \
+            ./cmd/generate-newsletter
+
+      - name: Select sources and count updates
+        id: plan
+        shell: bash
+        env:
+          NEWS_FILTER: ${{ inputs.news_filter }}
+          WEEK_NUMBER: ${{ inputs.week_number }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "$NEWS_FILTER" ||
+            "$NEWS_FILTER" == *$'\n'* ||
+            "$NEWS_FILTER" == *$'\r'* ]]; then
+            echo "news_filter must be a non-empty single-line glob" >&2
+            exit 1
+          fi
+          if [[ ! "$WEEK_NUMBER" =~ ^[0-9]{1,2}$ ]] ||
+            (( 10#$WEEK_NUMBER < 1 || 10#$WEEK_NUMBER > 53 )); then
+            echo "week_number must be a number from 1 to 53" >&2
+            exit 1
+          fi
+
+          iso_year="$(date -u +%G)"
+          max_week="$(date -u -d "${iso_year}-12-28" +%V)"
+          if (( 10#$WEEK_NUMBER > 10#$max_week )); then
+            echo "$iso_year only has $max_week ISO weeks" >&2
+            exit 1
+          fi
+          printf -v week '%s-W%02d' "$iso_year" "$((10#$WEEK_NUMBER))"
+
+          workspace="$RUNNER_TEMP/filtered-news"
+          mkdir -p "$workspace/sources" "$workspace/generated"
+          rss_source="$workspace/rsscollector"
+          git clone --quiet --filter=blob:none --no-checkout \
+            https://github.com/groovy-sky/rsscollector.git "$rss_source"
+          git -C "$rss_source" fetch --quiet --depth=1 origin \
+            '+refs/heads/rss/*:refs/remotes/origin/rss/*'
+
+          manifest_jsonl="$workspace/selected.jsonl"
+          item_count=0
+          selected_count=0
+          while IFS= read -r ref; do
+            branch="${ref#refs/remotes/origin/}"
+            source_name="${branch#rss/}"
+            if [[ "$branch" != $NEWS_FILTER &&
+              "$source_name" != $NEWS_FILTER ]]; then
+              continue
+            fi
+
+            safe_branch="${branch//\//-}"
+            source_worktree="$workspace/sources/$safe_branch"
+            source_sha="$(git -C "$rss_source" rev-parse "$ref")"
+            git -C "$rss_source" worktree add --quiet --detach \
+              "$source_worktree" "$source_sha"
+            count="$("$RUNNER_TEMP/generate-weekly-rss" \
+              --count \
+              --source-directory "$source_worktree" \
+              --week "$week")"
+            if [[ ! "$count" =~ ^[0-9]+$ ]]; then
+              echo "Invalid update count for $branch: $count" >&2
+              exit 1
+            fi
+
+            jq -cn \
+              --arg branch "$branch" \
+              --arg source_sha "$source_sha" \
+              --arg safe_branch "$safe_branch" \
+              --argjson count "$count" \
+              '{branch: $branch, source_sha: $source_sha,
+                safe_branch: $safe_branch, count: $count}' \
+              >> "$manifest_jsonl"
+            selected_count=$((selected_count + 1))
+            item_count=$((item_count + count))
+          done < <(
+            git -C "$rss_source" for-each-ref \
+              --format='%(refname)' \
+              refs/remotes/origin/rss/
+          )
+
+          if (( selected_count == 0 )); then
+            echo "No RSS sources matched the news_filter pattern." >&2
+            exit 1
+          fi
+
+          manifest="$workspace/selected.json"
+          jq -s . "$manifest_jsonl" > "$manifest"
+          filter_key="$(
+            printf '%s' "$NEWS_FILTER" |
+              sha256sum |
+              awk '{print substr($1, 1, 16)}'
+          )"
+
+          echo "week=$week" >> "$GITHUB_OUTPUT"
+          echo "item_count=$item_count" >> "$GITHUB_OUTPUT"
+          echo "filter_key=$filter_key" >> "$GITHUB_OUTPUT"
+          echo "WORKSPACE=$workspace" >> "$GITHUB_ENV"
+          echo "SOURCE_MANIFEST=$manifest" >> "$GITHUB_ENV"
+          echo "WEEK=$week" >> "$GITHUB_ENV"
+          echo "FILTER_KEY=$filter_key" >> "$GITHUB_ENV"
+
+          echo "Selected $selected_count source(s) with $item_count update(s)."
+          {
+            echo "## Filtered weekly news plan"
+            echo
+            echo "- ISO week: \`$week\`"
+            echo "- Selected sources: $selected_count"
+            echo "- Matching updates: $item_count"
+            echo
+            jq -r '.[] | "- \(.branch): \(.count)"' "$manifest"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Log in to GHCR
+        if: steps.plan.outputs.item_count != '0'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Restore Laya model
+        if: steps.plan.outputs.item_count != '0'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/laya-model
+          key: laya-model-${{ hashFiles('scripts/model-config.sh') }}
+
+      - name: Download and verify Laya model
+        if: steps.plan.outputs.item_count != '0'
+        env:
+          REVIEWER_MODEL: laya
+          REVIEWER_MODEL_DIR: ${{ runner.temp }}/laya-model
+        run: ./scripts/download-model.sh
+
+      - name: Prepare Laya runtime
+        if: steps.plan.outputs.item_count != '0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull "$LAYA_IMAGE"
+          mkdir -p "$RUNNER_TEMP/laya-bin"
+          container="$(docker create --name reviewer-filtered-laya-export "$LAYA_IMAGE")"
+          trap 'docker rm --force reviewer-filtered-laya-export >/dev/null 2>&1 || true' EXIT
+          docker cp "$container:/usr/local/bin/laya" "$RUNNER_TEMP/laya-bin/laya"
+          docker rm --force "$container" >/dev/null
+          trap - EXIT
+
+      - name: Classify selected sources
+        shell: bash
+        env:
+          ITEM_COUNT: ${{ steps.plan.outputs.item_count }}
+          LAYA_ADDR: 127.0.0.1:18080
+        run: |
+          set -euo pipefail
+
+          cleanup() {
+            docker rm --force reviewer-filtered-laya >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          if (( ITEM_COUNT > 0 )); then
+            docker run --detach \
+              --name reviewer-filtered-laya \
+              --network host \
+              -e LLAMA_ARG_THREADS=2 \
+              -v "$RUNNER_TEMP/laya-model/laya.gguf:/models/laya.gguf:ro" \
+              --entrypoint /usr/local/bin/llama-server \
+              "$LAYA_IMAGE" \
+              -m /models/laya.gguf \
+              --host 127.0.0.1 \
+              --port 18080 \
+              -c 2048 -b 2048 -ub 2048 --parallel 1
+            ready=false
+            for attempt in $(seq 1 120); do
+              if curl --fail --silent http://127.0.0.1:18080/health >/dev/null; then
+                ready=true
+                break
+              fi
+              if [[ "$(docker inspect --format '{{.State.Running}}' \
+                reviewer-filtered-laya 2>/dev/null)" != "true" ]]; then
+                docker logs reviewer-filtered-laya
+                exit 1
+              fi
+              sleep 1
+            done
+            if [[ "$ready" != true ]]; then
+              docker logs reviewer-filtered-laya
+              echo "Laya did not become ready" >&2
+              exit 1
+            fi
+          fi
+
+          while IFS= read -r source; do
+            branch="$(jq -r '.branch' <<<"$source")"
+            safe_branch="$(jq -r '.safe_branch' <<<"$source")"
+            count="$(jq -r '.count' <<<"$source")"
+            output="$WORKSPACE/generated/$safe_branch/classifications.json"
+            mkdir -p "$(dirname "$output")"
+            arguments=(
+              --source-directory "$WORKSPACE/sources/$safe_branch"
+              --week "$WEEK"
+              --classification-output "$output"
+            )
+            if (( count > 0 )); then
+              arguments+=(--laya "$RUNNER_TEMP/laya-bin/laya")
+            fi
+            "$RUNNER_TEMP/generate-weekly-rss" "${arguments[@]}"
+            classified_count="$(jq -r '.announcements | length' "$output")"
+            if (( classified_count != count )); then
+              echo \
+                "Planned $count updates for $branch but classified $classified_count." \
+                >&2
+              exit 1
+            fi
+          done < <(jq -c '.[]' "$SOURCE_MANIFEST")
+
+          cleanup
+          trap - EXIT
+
+      - name: Start summary model
+        if: steps.plan.outputs.item_count != '0'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          source ./scripts/model-config.sh
+          load_reviewer_model_config nemotron
+          image="ghcr.io/${{ github.repository_owner }}/reviewer:${MODEL_CONFIG_TAG}"
+          docker pull "$image"
+          docker run --detach \
+            --name reviewer-filtered-summary \
+            --publish 127.0.0.1:8080:8080 \
+            "$image" \
+            --model "/models/${MODEL_CONFIG_FILENAME}" \
+            --alias "$MODEL_CONFIG_NAME" \
+            --host 0.0.0.0 \
+            --port 8080 \
+            --ctx-size 16384
+
+          ready=false
+          for attempt in $(seq 1 120); do
+            if curl --fail --silent http://127.0.0.1:8080/health >/dev/null; then
+              ready=true
+              break
+            fi
+            if [[ "$(docker inspect --format '{{.State.Running}}' \
+              reviewer-filtered-summary 2>/dev/null)" != "true" ]]; then
+              docker logs reviewer-filtered-summary
+              exit 1
+            fi
+            sleep 5
+          done
+          if [[ "$ready" != true ]]; then
+            docker logs reviewer-filtered-summary
+            echo "Summary model did not become ready" >&2
+            exit 1
+          fi
+
+      - name: Generate and publish combined digest
+        shell: bash
+        env:
+          NEWS_FILTER: ${{ inputs.news_filter }}
+        run: |
+          set -euo pipefail
+
+          newsletter_sources=()
+          while IFS= read -r source; do
+            branch="$(jq -r '.branch' <<<"$source")"
+            safe_branch="$(jq -r '.safe_branch' <<<"$source")"
+            generated="$WORKSPACE/generated/$safe_branch"
+            "$RUNNER_TEMP/generate-weekly-rss" \
+              --week "$WEEK" \
+              --classification-input "$generated/classifications.json" \
+              --content-directory "$generated/content" \
+              --branch "$branch" \
+              --output "$generated/weekly/$WEEK.md"
+            newsletter_sources+=(
+              --source "$branch=$generated"
+            )
+          done < <(jq -c '.[]' "$SOURCE_MANIFEST")
+
+          newsletter_config="$WORKSPACE/newsletter.json"
+          jq -n '{
+            newsletters: [{
+              id: "weekly-news",
+              title: "Weekly News Digest",
+              sources: ["*"]
+            }]
+          }' > "$newsletter_config"
+          newsletter_output="$WORKSPACE/newsletter-output"
+          "$RUNNER_TEMP/generate-newsletter" \
+            --config "$newsletter_config" \
+            --week "$WEEK" \
+            --output-dir "$newsletter_output" \
+            "${newsletter_sources[@]}"
+
+          publish_worktree="$WORKSPACE/publish"
+          if git ls-remote --exit-code --heads \
+            origin generated-news >/dev/null 2>&1; then
+            git fetch --quiet \
+              origin generated-news:refs/remotes/origin/generated-news
+            git worktree add --quiet -B generated-news \
+              "$publish_worktree" refs/remotes/origin/generated-news
+          else
+            git worktree add --quiet --detach "$publish_worktree" main
+            git -C "$publish_worktree" switch --quiet --orphan generated-news
+          fi
+
+          digest="$publish_worktree/news/$WEEK/$FILTER_KEY.md"
+          manifest="$publish_worktree/manifests/$WEEK/$FILTER_KEY.json"
+          mkdir -p "$(dirname "$digest")" "$(dirname "$manifest")"
+          cp "$newsletter_output/weekly-news/$WEEK.md" "$digest"
+          jq \
+            --arg filter "$NEWS_FILTER" \
+            --arg week "$WEEK" \
+            --slurpfile sources "$SOURCE_MANIFEST" \
+            -n '{
+              schema_version: 1,
+              filter: $filter,
+              week: $week,
+              sources: $sources[0]
+            }' > "$manifest"
+
+          git config user.name "github-actions[bot]"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$publish_worktree" add --all -- \
+            "news/$WEEK/$FILTER_KEY.md" \
+            "manifests/$WEEK/$FILTER_KEY.json"
+          if git -C "$publish_worktree" diff --cached --quiet; then
+            echo "No generated news changes."
+            exit 0
+          fi
+          git -C "$publish_worktree" commit --quiet \
+            -m "Add filtered news for $WEEK" \
+            -m "Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>"
+          git -C "$publish_worktree" push \
+            origin generated-news:refs/heads/generated-news
+
+      - name: Stop model daemons
+        if: always()
+        shell: bash
+        run: |
+          docker rm --force reviewer-filtered-laya >/dev/null 2>&1 || true
+          docker rm --force reviewer-filtered-summary >/dev/null 2>&1 || true
