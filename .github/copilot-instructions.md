@@ -70,6 +70,9 @@ metadata back into rsscollector branches.
 - `.github/workflows/weekly-rss-summaries.yml`: three Monday feed batches with
   model-free planning plus parallel per-feed classification, summarization,
   and publication.
+- `.github/workflows/filtered-weekly-news.yml`: manual glob-filtered,
+  multi-source weekly generation. It writes a merged digest and a pinned-source
+  manifest to the `generated-news` branch.
 - `.github/workflows/monthly-rss-review.yml`: manual monthly review workflow
   following the weekly two-phase planning, Laya classification, and Nemotron
   state-review/summarization pipeline against a selected `rss/*` branch from
@@ -141,6 +144,16 @@ archive window and targets the preceding completed ISO week. Manual runs
 without inputs target the current week. The matrix isolates each archive branch
 and its push. A failed branch job does not cancel other feeds, but any failed
 matrix job fails the workflow.
+
+The filtered weekly news workflow is a separate manual entry point. It accepts
+a source glob and ISO week, matches against both `rss/<feed-id>` and `<feed-id>`,
+selects from pinned collector commit SHAs, and performs the same count,
+classification-cache, low-confidence review, and summary flow in one runner.
+It merges generated per-feed update documents with `generate-newsletter` and
+publishes only a combined `news/<week>/<filter-key>.md` digest plus its
+`manifests/<week>/<filter-key>.json` source manifest to `generated-news`.
+Do not overwrite collector branches or reviewer feed branches from this
+workflow.
 
 ## Classification invariants
 
